@@ -1,0 +1,7 @@
+# pfwd sample config
+# Point PFWD_CONFIG at a copy of this file.
+registry: ./ports.json
+default_proto: tcp
+reserved_ports:
+  - 22
+  - 5432
