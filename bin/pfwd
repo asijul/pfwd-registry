@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/registry.sh
+source "${SCRIPT_DIR}/../lib/registry.sh"
+
+usage() {
+  cat <<'EOF'
+pfwd - local port forward registry
+
+Usage:
+  pfwd [--registry FILE] add --name NAME --local PORT --remote-port PORT [options]
+  pfwd [--registry FILE] list
+  pfwd [--registry FILE] remove --name NAME
+  pfwd [--registry FILE] check --local PORT [--proto tcp|udp]
+
+Options:
+  --remote-host HOST   default 127.0.0.1
+  --proto PROTO        tcp or udp, default tcp
+  --registry FILE      override registry path
+EOF
+}
+
+die() {
+  echo "pfwd: $1" >&2
+  exit "${2:-1}"
+}
+
+valid_name() {
+  [[ "$1" =~ ^[a-z0-9][a-z0-9_-]{1,30}$ ]]
+}
+
+valid_port() {
+  [[ "$1" =~ ^[0-9]+$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 ))
+}
+
+valid_proto() {
+  [[ "$1" == "tcp" || "$1" == "udp" ]]
+}
+
+valid_host() {
+  [[ "$1" =~ ^[A-Za-z0-9._:-]+$ ]]
+}
+
+cmd_add() {
+  [[ -n "$name" ]] || die "--name is required" 2
+  [[ -n "$local_port" ]] || die "--local is required" 2
+  [[ -n "$remote_port" ]] || die "--remote-port is required" 2
+  valid_name "$name" || die "invalid name" 2
+  valid_port "$local_port" || die "invalid local port" 2
+  valid_port "$remote_port" || die "invalid remote port" 2
+  valid_proto "$proto" || die "invalid proto" 2
+  valid_host "$remote_host" || die "invalid remote host" 2
+  registry_init
+  registry_has_name "$name" && die "name already exists: $name" 3
+  registry_conflict "$local_port" "$proto" && die "local port in use: $local_port/$proto" 3
+  local entry
+  entry=$(printf '{"name":"%s","local":%s,"remote_host":"%s","remote_port":%s,"proto":"%s"}' "$name" "$local_port" "$remote_host" "$remote_port" "$proto")
+  registry_add_entry "$entry"
+  echo "added $name -> $remote_host:$remote_port ($proto/$local_port)"
+}
+
+cmd_list() {
+  registry_init
+  local line count=0
+  while IFS= read -r line; do
+    if (( count == 0 )); then
+      printf '%-12s %-6s %-6s %s' NAME LOCAL PROTO REMOTE
+      echo
+    fi
+    printf '%-12s %-6s %-6s %s:%s' "$(entry_name "$line")" "$(entry_local "$line")" "$(entry_proto "$line")" "$(entry_remote_host "$line")" "$(entry_remote_port "$line")"
+    echo
+    count=$((count + 1))
+  done < <(registry_lines)
+  if (( count == 0 )); then
+    echo "no forwards"
+  fi
+}
+
+cmd_remove() {
+  [[ -n "$name" ]] || die "--name is required" 2
+  valid_name "$name" || die "invalid name" 2
+  registry_init
+  registry_has_name "$name" || die "not found: $name" 4
+  registry_remove_name "$name"
+  echo "removed $name"
+}
+
+cmd_check() {
+  [[ -n "$local_port" ]] || die "--local is required" 2
+  valid_port "$local_port" || die "invalid local port" 2
+  valid_proto "$proto" || die "invalid proto" 2
+  registry_init
+  if registry_conflict "$local_port" "$proto"; then
+    echo "conflict $local_port/$proto"
+    exit 3
+  fi
+  echo "free $local_port/$proto"
+}
+
+command=""
+name=""
+local_port=""
+remote_host="127.0.0.1"
+remote_port=""
+proto="tcp"
+
+load_config
+proto="$DEFAULT_PROTO"
+
+while (($#)); do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    --registry) [[ $# -ge 2 ]] || die "missing value for --registry" 2; REGISTRY="$2"; shift 2 ;;
+    add|list|remove|check) command="$1"; shift; break ;;
+    *) die "unknown command: $1" 2 ;;
+  esac
+done
+
+[[ -n "$command" ]] || { usage >&2; exit 2; }
+
+while (($#)); do
+  case "$1" in
+    --name) [[ $# -ge 2 ]] || die "missing value for --name" 2; name="$2"; shift 2 ;;
+    --local) [[ $# -ge 2 ]] || die "missing value for --local" 2; local_port="$2"; shift 2 ;;
+    --remote-host) [[ $# -ge 2 ]] || die "missing value for --remote-host" 2; remote_host="$2"; shift 2 ;;
+    --remote-port) [[ $# -ge 2 ]] || die "missing value for --remote-port" 2; remote_port="$2"; shift 2 ;;
+    --proto) [[ $# -ge 2 ]] || die "missing value for --proto" 2; proto="$2"; shift 2 ;;
+    --registry) [[ $# -ge 2 ]] || die "missing value for --registry" 2; REGISTRY="$2"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown option: $1" 2 ;;
+  esac
+done
+
+case "$command" in
+  add) cmd_add ;;
+  list) cmd_list ;;
+  remove) cmd_remove ;;
+  check) cmd_check ;;
+  *) die "unknown command: $command" 2 ;;
+esac
